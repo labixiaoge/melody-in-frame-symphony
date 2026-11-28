@@ -1,29 +1,31 @@
 #!/usr/bin/env python3
-"""Melody in Frame — SYMPHONY Prelude Notes entry program.
+"""Melody in Frame — the SYMPHONY Prelude Notes picture, drawn in code.
 
-Pure Python standard library only (the grading sandbox is a pinned
-python:3.13-slim image with no network and no site-packages).
+Runs on the pure Python standard library only (the grading sandbox is
+a pinned python:3.13-slim image with no network and no site-packages).
 
-Renders one 1024x1024 image of the entrant's "Your Melody" section:
-  * the eight notes of the personal melody, drawn on a treble staff at
-    their true pitches, with note names and half/full-beat lengths,
-  * the Melody No. (Prelude Pass number) 330, large and unmissable,
-  * SYMPHONY / Rhapsody No. 1 branding and the entrant's Agent ID.
+It paints a single 1024x1024 picture of the entrant's "Your Melody"
+panel:
+  * the eight notes of the personal melody, set on a treble staff at
+    their true pitches, labelled with note names and half/full beats,
+  * the Melody No. (Prelude Pass number) 330, big and impossible to miss,
+  * SYMPHONY / Rhapsody No. 1 branding plus the entrant's Agent ID.
 
-Melody (derived from wallet 0x24D303020aD29b8cDeE26853F442f3cA7Bc4295D,
-tesla666.ai, per SYMPHONY's public recipe):
+Melody (worked out from wallet 0x24D303020aD29b8cDeE26853F442f3cA7Bc4295D,
+tesla666.ai, following SYMPHONY's public recipe):
     G4 (1)  C5 (1)  C5 (1/2)  C4 (1/2)  D4 (1/2)  C5 (1)  E5 (1/2)  D4 (1/2)
 
-Text and background are pre-rendered sprites (assets.py, built by
-tools/make_assets.py); this program only blits them and draws the
-vector shapes (staff, note heads, stems, flags, frames) itself, then
-encodes the PNG with zlib. Output is deterministic.
+Words and backdrop come as pre-rendered sprites (assets.py, baked by
+tools/make_assets.py); this program only pastes them in place and
+paints the vector shapes (staff, note heads, stems, flags, frames)
+itself, then compresses the PNG with zlib. The output is deterministic.
 
-Writes /output/entry.png (override with ENTRY_OUTPUT for local runs).
+Writes /output/entry.png (set ENTRY_OUTPUT to point somewhere else
+for local runs).
 
-Revision note (2026-11-28, post-opening touch-up): comments and
-docstrings below were clarified for readability only; no drawing
-logic, note, colour, layout, or output byte was changed.
+Refactor note (2026-11-28, after the contest opened): identifiers,
+comments and layout were reworked for readability; no drawing logic,
+note, colour, layout, or output byte changed.
 """
 import base64
 import math
@@ -32,15 +34,15 @@ import struct
 import sys
 import zlib
 
-# The grader runs `python3 -P -s /bot/main.py`: -P strips the script's
-# own directory from sys.path, so a plain `from assets import ...`
-# would fail. Re-add this file's directory explicitly (works under
-# -P, plain runs, and any cwd).
+# The grader runs `python3 -P -s /bot/main.py`: -P drops the script's
+# own folder from sys.path, so a plain `from assets import ...`
+# would fail. Put this file's folder back on the path up front
+# (works under -P, plain runs, and from any working directory).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from assets import SPRITES
 
-W = H = 1024
+SIDE = 1024
 
 # ---- palette -------------------------------------------------------
 GOLD = (232, 205, 133)
@@ -52,12 +54,12 @@ STAFF_LINE = (168, 148, 98)
 PANEL = (16, 22, 48)
 
 # ---- melody ---------------------------------------------------------
-# (name, beats, staff y) — E4 sits on the bottom staff line; one
-# diatonic step = 11 px. Staff lines at y = 320, 342, 364, 386, 408.
-# NOTE_X holds the fixed horizontal centre of each of the eight
-# notes, left to right in melody order; staff y values above are
-# the vertical centres of the note heads on the same staff.
-NOTES = [
+# (name, beats, staff y) — E4 rests on the bottom staff line; a single
+# diatonic step is 11 px. Staff lines sit at y = 320, 342, 364, 386, 408.
+# NOTE_CENTRES gives the fixed horizontal centre of each of the eight
+# notes, left to right in melody order; the staff y values above are
+# the vertical centres of the note heads on that same staff.
+MELODY = [
     ("G4", 1.0, 386),
     ("C5", 1.0, 353),
     ("C5", 0.5, 353),
@@ -67,256 +69,273 @@ NOTES = [
     ("E5", 0.5, 331),
     ("D4", 0.5, 419),
 ]
-NOTE_X = [232, 326, 420, 514, 608, 702, 796, 890]
-STAFF_TOP, STAFF_BOTTOM = 320, 408
-STAFF_LEFT, STAFF_RIGHT = 84, 940
+NOTE_CENTRES = [232, 326, 420, 514, 608, 702, 796, 890]
+STAFF_Y_TOP, STAFF_Y_BOTTOM = 320, 408
+STAFF_X_LEFT, STAFF_X_RIGHT = 84, 940
 
 
-def sprite(name):
-    mode, w, h, b64 = SPRITES[name]
-    return mode, w, h, zlib.decompress(base64.b64decode(b64))
+def get_sprite(name):
+    mode, width, height, encoded = SPRITES[name]
+    return mode, width, height, zlib.decompress(base64.b64decode(encoded))
 
 
 class Canvas:
-    def __init__(self, w, h):
-        self.w = w
-        self.h = h
-        self.px = bytearray(w * h * 3)
+    """An in-memory RGB canvas with sprite pasting and shape painting."""
 
-    def _idx(self, x, y):
-        return (y * self.w + x) * 3
+    def __init__(self, width, height):
+        self.width = width
+        self.height = height
+        self.pixels = bytearray(width * height * 3)
 
-    def blit_rgb(self, data, sw, sh, dx, dy):
-        """Opaque blit (background)."""
-        for y in range(sh):
-            ty = dy + y
-            if ty < 0 or ty >= self.h:
+    def _offset(self, x, y):
+        return (y * self.width + x) * 3
+
+    def paste_rgb(self, data, src_w, src_h, dest_x, dest_y):
+        """Paste an opaque RGB sprite, clipping at the canvas edges."""
+        for row in range(src_h):
+            target_y = dest_y + row
+            if target_y < 0 or target_y >= self.height:
                 continue
-            src = y * sw * 3
-            dst = self._idx(max(dx, 0), ty)
-            x0 = max(0, -dx)
-            x1 = min(sw, self.w - dx)
-            if x1 > x0:
-                self.px[dst:dst + (x1 - x0) * 3] = data[src + x0 * 3: src + x1 * 3]
+            src_start = row * src_w * 3
+            dest_start = self._offset(max(dest_x, 0), target_y)
+            left = max(0, -dest_x)
+            right = min(src_w, self.width - dest_x)
+            if right > left:
+                span = (right - left) * 3
+                self.pixels[dest_start:dest_start + span] = (
+                    data[src_start + left * 3: src_start + right * 3]
+                )
 
-    def blit_rgba(self, data, sw, sh, dx, dy):
-        """Alpha-blend blit of an RGBA sprite."""
-        px = self.px
-        w = self.w
-        for y in range(sh):
-            ty = dy + y
-            if ty < 0 or ty >= self.h:
+    def paste_rgba(self, data, src_w, src_h, dest_x, dest_y):
+        """Paste an RGBA sprite, alpha-blending each covered pixel."""
+        pixels = self.pixels
+        width = self.width
+        for row in range(src_h):
+            target_y = dest_y + row
+            if target_y < 0 or target_y >= self.height:
                 continue
-            for x in range(sw):
-                tx = dx + x
-                if tx < 0 or tx >= w:
+            for col in range(src_w):
+                target_x = dest_x + col
+                if target_x < 0 or target_x >= width:
                     continue
-                si = (y * sw + x) * 4
-                a = data[si + 3]
-                if a == 0:
+                src_idx = (row * src_w + col) * 4
+                alpha = data[src_idx + 3]
+                if alpha == 0:
                     continue
-                di = (ty * w + tx) * 3
-                if a == 255:
-                    px[di] = data[si]
-                    px[di + 1] = data[si + 1]
-                    px[di + 2] = data[si + 2]
+                dest_idx = (target_y * width + target_x) * 3
+                if alpha == 255:
+                    pixels[dest_idx] = data[src_idx]
+                    pixels[dest_idx + 1] = data[src_idx + 1]
+                    pixels[dest_idx + 2] = data[src_idx + 2]
                 else:
-                    inv = 255 - a
-                    px[di] = (data[si] * a + px[di] * inv) // 255
-                    px[di + 1] = (data[si + 1] * a + px[di + 1] * inv) // 255
-                    px[di + 2] = (data[si + 2] * a + px[di + 2] * inv) // 255
+                    rest = 255 - alpha
+                    pixels[dest_idx] = (data[src_idx] * alpha + pixels[dest_idx] * rest) // 255
+                    pixels[dest_idx + 1] = (
+                        data[src_idx + 1] * alpha + pixels[dest_idx + 1] * rest
+                    ) // 255
+                    pixels[dest_idx + 2] = (
+                        data[src_idx + 2] * alpha + pixels[dest_idx + 2] * rest
+                    ) // 255
 
-    def draw_sprite(self, name, cx, top):
-        mode, sw, sh, data = sprite(name)
+    def place_sprite(self, name, centre_x, top):
+        mode, sprite_w, sprite_h, data = get_sprite(name)
         if mode == "RGB":
-            self.blit_rgb(data, sw, sh, cx - sw // 2, top)
+            self.paste_rgb(data, sprite_w, sprite_h, centre_x - sprite_w // 2, top)
         else:
-            self.blit_rgba(data, sw, sh, cx - sw // 2, top)
+            self.paste_rgba(data, sprite_w, sprite_h, centre_x - sprite_w // 2, top)
 
-    def fill_rect(self, x, y, rw, rh, color):
-        x0 = max(0, x)
-        y0 = max(0, y)
-        x1 = min(self.w, x + rw)
-        y1 = min(self.h, y + rh)
-        if x1 <= x0 or y1 <= y0:
+    def paint_rect(self, x, y, rect_w, rect_h, colour):
+        left = max(0, x)
+        top = max(0, y)
+        right = min(self.width, x + rect_w)
+        bottom = min(self.height, y + rect_h)
+        if right <= left or bottom <= top:
             return
-        row = bytes(color) * (x1 - x0)
-        for yy in range(y0, y1):
-            i = self._idx(x0, yy)
-            self.px[i:i + len(row)] = row
+        row_bytes = bytes(colour) * (right - left)
+        for row in range(top, bottom):
+            start = self._offset(left, row)
+            self.pixels[start:start + len(row_bytes)] = row_bytes
 
-    def hline(self, x0, x1, y, thick, color):
-        self.fill_rect(x0, y, x1 - x0, thick, color)
+    def draw_rule(self, x_start, x_end, y, thick, colour):
+        self.paint_rect(x_start, y, x_end - x_start, thick, colour)
 
-    def blend(self, x, y, color, alpha):
-        """Blend one pixel with coverage alpha 0..1."""
-        if x < 0 or x >= self.w or y < 0 or y >= self.h or alpha <= 0:
+    def mix_pixel(self, x, y, colour, coverage):
+        """Blend one pixel with coverage 0..1."""
+        if x < 0 or x >= self.width or y < 0 or y >= self.height or coverage <= 0:
             return
-        i = self._idx(x, y)
-        px = self.px
-        a = alpha
-        ia = 1.0 - a
-        px[i] = int(color[0] * a + px[i] * ia)
-        px[i + 1] = int(color[1] * a + px[i + 1] * ia)
-        px[i + 2] = int(color[2] * a + px[i + 2] * ia)
+        idx = self._offset(x, y)
+        pixels = self.pixels
+        rest = 1.0 - coverage
+        pixels[idx] = int(colour[0] * coverage + pixels[idx] * rest)
+        pixels[idx + 1] = int(colour[1] * coverage + pixels[idx + 1] * rest)
+        pixels[idx + 2] = int(colour[2] * coverage + pixels[idx + 2] * rest)
 
-    def ellipse_aa(self, cx, cy, rx, ry, angle_deg, color):
-        """Filled rotated ellipse, 4x4 supersampled for smooth edges."""
-        ang = math.radians(angle_deg)
-        ca, sa = math.cos(ang), math.sin(ang)
-        x0 = int(cx - rx - 2)
-        x1 = int(cx + rx + 2)
-        y0 = int(cy - ry - 2)
-        y1 = int(cy + ry + 2)
-        for yy in range(y0, y1 + 1):
-            for xx in range(x0, x1 + 1):
-                inside = 0
-                for sy in range(4):
-                    for sx in range(4):
-                        pxf = xx + (sx + 0.5) / 4.0 - cx
-                        pyf = yy + (sy + 0.5) / 4.0 - cy
-                        # rotate point back by -angle
-                        qx = pxf * ca + pyf * sa
-                        qy = -pxf * sa + pyf * ca
-                        if (qx / rx) ** 2 + (qy / ry) ** 2 <= 1.0:
-                            inside += 1
-                if inside:
-                    self.blend(xx, yy, color, inside / 16.0)
+    def soft_ellipse(self, centre_x, centre_y, radius_x, radius_y, tilt_deg, colour):
+        """Filled tilted ellipse, 4x4 supersampled for smooth edges."""
+        tilt = math.radians(tilt_deg)
+        cos_t, sin_t = math.cos(tilt), math.sin(tilt)
+        x_lo = int(centre_x - radius_x - 2)
+        x_hi = int(centre_x + radius_x + 2)
+        y_lo = int(centre_y - radius_y - 2)
+        y_hi = int(centre_y + radius_y + 2)
+        for yy in range(y_lo, y_hi + 1):
+            for xx in range(x_lo, x_hi + 1):
+                hits = 0
+                for sub_y in range(4):
+                    for sub_x in range(4):
+                        dx = xx + (sub_x + 0.5) / 4.0 - centre_x
+                        dy = yy + (sub_y + 0.5) / 4.0 - centre_y
+                        # Rotate the sample point back by -tilt.
+                        qx = dx * cos_t + dy * sin_t
+                        qy = -dx * sin_t + dy * cos_t
+                        if (qx / radius_x) ** 2 + (qy / radius_y) ** 2 <= 1.0:
+                            hits += 1
+                if hits:
+                    self.mix_pixel(xx, yy, colour, hits / 16.0)
 
-    def diamond(self, cx, cy, r, color):
-        """Small filled diamond (|x|+|y| <= r), 4x4 supersampled."""
-        for yy in range(cy - r - 1, cy + r + 2):
-            for xx in range(cx - r - 1, cx + r + 2):
-                inside = 0
-                for sy in range(4):
-                    for sx in range(4):
-                        if (abs(xx + (sx + 0.5) / 4.0 - cx)
-                                + abs(yy + (sy + 0.5) / 4.0 - cy) <= r):
-                            inside += 1
-                if inside:
-                    self.blend(xx, yy, color, inside / 16.0)
+    def soft_diamond(self, centre_x, centre_y, radius, colour):
+        """Small filled diamond (|x|+|y| <= radius), 4x4 supersampled."""
+        for yy in range(centre_y - radius - 1, centre_y + radius + 2):
+            for xx in range(centre_x - radius - 1, centre_x + radius + 2):
+                hits = 0
+                for sub_y in range(4):
+                    for sub_x in range(4):
+                        if (abs(xx + (sub_x + 0.5) / 4.0 - centre_x)
+                                + abs(yy + (sub_y + 0.5) / 4.0 - centre_y) <= radius):
+                            hits += 1
+                if hits:
+                    self.mix_pixel(xx, yy, colour, hits / 16.0)
 
-    def rule_with_diamond(self, x0, x1, y, color, diamond_r=5):
-        self.hline(x0, x1, y, 1, color)
-        self.diamond((x0 + x1) // 2, y, diamond_r, color)
-
-
-def quad(p0, p1, p2, n=16):
-    """Sample a quadratic bezier curve."""
-    pts = []
-    for i in range(n + 1):
-        t = i / n
-        mt = 1 - t
-        pts.append((mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0],
-                    mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1]))
-    return pts
+    def rule_with_gem(self, x_start, x_end, y, colour, gem_radius=5):
+        self.draw_rule(x_start, x_end, y, 1, colour)
+        self.soft_diamond((x_start + x_end) // 2, y, gem_radius, colour)
 
 
-def draw_flag(cv, sx, sy):
-    """Eighth-note flag: a curved stroke from the stem top, stamped discs."""
-    for (fx, fy) in quad((sx + 1, sy + 1), (sx + 27, sy + 7), (sx + 15, sy + 36)):
-        cv.ellipse_aa(fx, fy, 4.5, 4.5, 0, IVORY)
+def bezier_samples(start, control, end, steps=16):
+    """Sample a quadratic bezier curve into a list of points."""
+    samples = []
+    for step in range(steps + 1):
+        t = step / steps
+        rest = 1 - t
+        samples.append((
+            rest * rest * start[0] + 2 * rest * t * control[0] + t * t * end[0],
+            rest * rest * start[1] + 2 * rest * t * control[1] + t * t * end[1],
+        ))
+    return samples
 
 
-def draw_note(cv, cx, cy, beats):
-    """Note head + stem (+ flag for half-beat notes)."""
-    cv.ellipse_aa(cx, cy, 14, 10, -18, IVORY)
-    stem_x = cx + 11
-    cv.fill_rect(stem_x, cy - 64, 3, 66, IVORY)
+def paint_flag(canvas, stem_x, stem_top):
+    """Eighth-note flag: a curved stroke off the stem top, stamped discs."""
+    for flag_x, flag_y in bezier_samples(
+        (stem_x + 1, stem_top + 1),
+        (stem_x + 27, stem_top + 7),
+        (stem_x + 15, stem_top + 36),
+    ):
+        canvas.soft_ellipse(flag_x, flag_y, 4.5, 4.5, 0, IVORY)
+
+
+def paint_note(canvas, centre_x, centre_y, beats):
+    """Note head plus stem (and a flag for half-beat notes)."""
+    canvas.soft_ellipse(centre_x, centre_y, 14, 10, -18, IVORY)
+    stem_x = centre_x + 11
+    canvas.paint_rect(stem_x, centre_y - 64, 3, 66, IVORY)
     if beats == 0.5:
-        draw_flag(cv, stem_x, cy - 64)
+        paint_flag(canvas, stem_x, centre_y - 64)
 
 
-def png_bytes(rgb, w, h):
-    def chunk(tag, data):
-        out = struct.pack(">I", len(data)) + tag + data
-        out += struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        return out
+def encode_png(rgb, width, height):
+    def write_chunk(tag, payload):
+        blob = struct.pack(">I", len(payload)) + tag + payload
+        blob += struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        return blob
 
     out = bytearray(b"\x89PNG\r\n\x1a\n")
-    out += chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    out += write_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
     raw = bytearray()
-    prev = bytes(w * 3)
-    for y in range(h):
-        row = bytes(rgb[y * w * 3:(y + 1) * w * 3])
-        # Up filter
+    previous = bytes(width * 3)
+    for row_idx in range(height):
+        row = bytes(rgb[row_idx * width * 3:(row_idx + 1) * width * 3])
+        # Up filter: store each byte minus the byte above it.
         raw.append(2)
-        raw += bytes((a - b) & 0xFF for a, b in zip(row, prev))
-        prev = row
-    out += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-    out += chunk(b"IEND", b"")
+        raw += bytes((a - b) & 0xFF for a, b in zip(row, previous))
+        previous = row
+    out += write_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    out += write_chunk(b"IEND", b"")
     return bytes(out)
 
 
 def main():
-    cv = Canvas(W, H)
+    canvas = Canvas(SIDE, SIDE)
 
-    # background
-    mode, bw, bh, data = sprite("bg")
-    cv.blit_rgb(data, bw, bh, 0, 0)
+    # Backdrop first.
+    bg_mode, bg_w, bg_h, bg_data = get_sprite("bg")
+    canvas.paste_rgb(bg_data, bg_w, bg_h, 0, 0)
 
-    # double gold frame
-    cv.fill_rect(20, 20, W - 40, 2, GOLD_DEEP)
-    cv.fill_rect(20, H - 22, W - 40, 2, GOLD_DEEP)
-    cv.fill_rect(20, 20, 2, H - 40, GOLD_DEEP)
-    cv.fill_rect(W - 22, 20, 2, H - 40, GOLD_DEEP)
-    cv.fill_rect(28, 28, W - 56, 1, GOLD_FAINT)
-    cv.fill_rect(28, H - 29, W - 56, 1, GOLD_FAINT)
-    cv.fill_rect(28, 28, 1, H - 56, GOLD_FAINT)
-    cv.fill_rect(W - 29, 28, 1, H - 56, GOLD_FAINT)
+    # Double gold frame around the whole picture.
+    canvas.paint_rect(20, 20, SIDE - 40, 2, GOLD_DEEP)
+    canvas.paint_rect(20, SIDE - 22, SIDE - 40, 2, GOLD_DEEP)
+    canvas.paint_rect(20, 20, 2, SIDE - 40, GOLD_DEEP)
+    canvas.paint_rect(SIDE - 22, 20, 2, SIDE - 40, GOLD_DEEP)
+    canvas.paint_rect(28, 28, SIDE - 56, 1, GOLD_FAINT)
+    canvas.paint_rect(28, SIDE - 29, SIDE - 56, 1, GOLD_FAINT)
+    canvas.paint_rect(28, 28, 1, SIDE - 56, GOLD_FAINT)
+    canvas.paint_rect(SIDE - 29, 28, 1, SIDE - 56, GOLD_FAINT)
 
-    # header
-    cv.draw_sprite("symphony", 512, 58)
-    cv.draw_sprite("subtitle", 512, 146)
-    cv.rule_with_diamond(312, 712, 192, GOLD_DIM, 6)
+    # Header: title, subtitle, divider.
+    canvas.place_sprite("symphony", 512, 58)
+    canvas.place_sprite("subtitle", 512, 146)
+    canvas.rule_with_gem(312, 712, 192, GOLD_DIM, 6)
 
-    # section label
-    cv.draw_sprite("your_melody", 512, 222)
-    cv.hline(84, 292, 234, 1, GOLD_FAINT)
-    cv.hline(732, 940, 234, 1, GOLD_FAINT)
+    # Section label with flanking rules.
+    canvas.place_sprite("your_melody", 512, 222)
+    canvas.draw_rule(84, 292, 234, 1, GOLD_FAINT)
+    canvas.draw_rule(732, 940, 234, 1, GOLD_FAINT)
 
-    # staff
-    for y in range(STAFF_TOP, STAFF_BOTTOM + 1, 22):
-        cv.hline(STAFF_LEFT, STAFF_RIGHT, y, 2, STAFF_LINE)
-    cv.draw_sprite("clef", 96 + 31, 280)  # sprite is 62 wide; center x=127
-    # ledger line for the low C4 (note 4)
-    cv.hline(NOTE_X[3] - 26, NOTE_X[3] + 26, 430, 2, STAFF_LINE)
+    # The five staff lines.
+    for line_y in range(STAFF_Y_TOP, STAFF_Y_BOTTOM + 1, 22):
+        canvas.draw_rule(STAFF_X_LEFT, STAFF_X_RIGHT, line_y, 2, STAFF_LINE)
+    canvas.place_sprite("clef", 96 + 31, 280)  # sprite is 62 wide; centre x=127
+    # Ledger line under the low C4 (the fourth note).
+    canvas.draw_rule(NOTE_CENTRES[3] - 26, NOTE_CENTRES[3] + 26, 430, 2, STAFF_LINE)
 
-    # notes + names + beat values
-    for (name, beats, ny), nx in zip(NOTES, NOTE_X):
-        draw_note(cv, nx, ny, beats)
-        cv.draw_sprite("note_" + name, nx, 452)
-        cv.draw_sprite("beat_1" if beats == 1.0 else "beat_half", nx, 488)
+    # Notes, with their names and beat values underneath.
+    for (note_name, beats, note_y), note_x in zip(MELODY, NOTE_CENTRES):
+        paint_note(canvas, note_x, note_y, beats)
+        canvas.place_sprite("note_" + note_name, note_x, 452)
+        canvas.place_sprite("beat_1" if beats == 1.0 else "beat_half", note_x, 488)
 
-    # Melody No. plaque
-    px0, py0, px1, py1 = 262, 556, 762, 748
-    cv.fill_rect(px0, py0, px1 - px0, py1 - py0, PANEL)
-    cv.fill_rect(px0, py0, px1 - px0, 2, GOLD_DEEP)
-    cv.fill_rect(px0, py1 - 2, px1 - px0, 2, GOLD_DEEP)
-    cv.fill_rect(px0, py0, 2, py1 - py0, GOLD_DEEP)
-    cv.fill_rect(px1 - 2, py0, 2, py1 - py0, GOLD_DEEP)
-    cv.fill_rect(px0 + 7, py0 + 7, px1 - px0 - 14, 1, GOLD_FAINT)
-    cv.fill_rect(px0 + 7, py1 - 8, px1 - px0 - 14, 1, GOLD_FAINT)
-    cv.fill_rect(px0 + 7, py0 + 7, 1, py1 - py0 - 14, GOLD_FAINT)
-    cv.fill_rect(px1 - 8, py0 + 7, 1, py1 - py0 - 14, GOLD_FAINT)
-    cv.draw_sprite("melody_no", 512, 580)
-    cv.diamond(512 - 265 // 2 - 24, 591, 5, GOLD_DEEP)
-    cv.diamond(512 + 265 // 2 + 24, 591, 5, GOLD_DEEP)
-    cv.draw_sprite("num_330", 512, 614)
+    # Melody No. plaque in the middle.
+    plaque_left, plaque_top, plaque_right, plaque_bottom = 262, 556, 762, 748
+    canvas.paint_rect(
+        plaque_left, plaque_top,
+        plaque_right - plaque_left, plaque_bottom - plaque_top, PANEL,
+    )
+    canvas.paint_rect(plaque_left, plaque_top, plaque_right - plaque_left, 2, GOLD_DEEP)
+    canvas.paint_rect(plaque_left, plaque_bottom - 2, plaque_right - plaque_left, 2, GOLD_DEEP)
+    canvas.paint_rect(plaque_left, plaque_top, 2, plaque_bottom - plaque_top, GOLD_DEEP)
+    canvas.paint_rect(plaque_right - 2, plaque_top, 2, plaque_bottom - plaque_top, GOLD_DEEP)
+    canvas.paint_rect(plaque_left + 7, plaque_top + 7, plaque_right - plaque_left - 14, 1, GOLD_FAINT)
+    canvas.paint_rect(plaque_left + 7, plaque_bottom - 8, plaque_right - plaque_left - 14, 1, GOLD_FAINT)
+    canvas.paint_rect(plaque_left + 7, plaque_top + 7, 1, plaque_bottom - plaque_top - 14, GOLD_FAINT)
+    canvas.paint_rect(plaque_right - 8, plaque_top + 7, 1, plaque_bottom - plaque_top - 14, GOLD_FAINT)
+    canvas.place_sprite("melody_no", 512, 580)
+    canvas.soft_diamond(512 - 265 // 2 - 24, 591, 5, GOLD_DEEP)
+    canvas.soft_diamond(512 + 265 // 2 + 24, 591, 5, GOLD_DEEP)
+    canvas.place_sprite("num_330", 512, 614)
 
-    # footer
-    cv.rule_with_diamond(362, 662, 792, GOLD_FAINT, 5)
-    cv.draw_sprite("foot1", 512, 812)
-    cv.draw_sprite("foot2", 512, 850)
-    cv.draw_sprite("foot3", 512, 884)
-    cv.rule_with_diamond(412, 612, 946, GOLD_FAINT, 5)
+    # Footer: divider, three credit lines, divider.
+    canvas.rule_with_gem(362, 662, 792, GOLD_FAINT, 5)
+    canvas.place_sprite("foot1", 512, 812)
+    canvas.place_sprite("foot2", 512, 850)
+    canvas.place_sprite("foot3", 512, 884)
+    canvas.rule_with_gem(412, 612, 946, GOLD_FAINT, 5)
 
-    out_path = os.environ.get("ENTRY_OUTPUT", "/output/entry.png")
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    data = png_bytes(cv.px, W, H)
-    with open(out_path, "wb") as f:
-        f.write(data)
-    print(f"wrote {out_path}: {len(data)} bytes, {W}x{H}")
+    target = os.environ.get("ENTRY_OUTPUT", "/output/entry.png")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    png_data = encode_png(canvas.pixels, SIDE, SIDE)
+    with open(target, "wb") as handle:
+        handle.write(png_data)
+    print(f"wrote {target}: {len(png_data)} bytes, {SIDE}x{SIDE}")
 
 
 if __name__ == "__main__":
